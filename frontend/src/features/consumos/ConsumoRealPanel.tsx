@@ -2,6 +2,9 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { apiGet } from '../../shared/api/client';
 import type { ConsumoReal } from '../../shared/api/types';
+import { BarraFiltros, Campo, type ChipFiltro } from '../../shared/components/filtros';
+import { IconoLupa } from '../../shared/components/iconos';
+import { CLS_INPUT } from '../../shared/components/tabla';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Consumo REAL (reglas de J, 17/12):
@@ -9,46 +12,51 @@ import type { ConsumoReal } from '../../shared/api/types';
 //     DEL DOMINGO DEL DEPÓSITO encontró de más. El faltante del conteo va aparte, no suma.
 //   · POR ÁREA: lo que recibió cada área neto de lo que devolvió. Sin corrección: el conteo es
 //     del depósito y no dice a qué área corresponde.
-// Se elige por SEMANAS (lunes→domingo): con fechas sueltas, un domingo→sábado tocaba dos
-// semanas y sumaba las dos. La cuenta está en backend domain/consumo-real.ts.
+// El período es de semanas enteras y se MUESTRA cuál se toma (con año): con fechas sueltas
+// sin aviso, un domingo→sábado tocaba dos semanas y sumaba las dos. La cuenta está en
+// backend domain/consumo-real.ts.
 // ─────────────────────────────────────────────────────────────────────────────
 
 const nf = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 1 });
 const ars0 = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 });
-const inputCls =
-  'rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-500';
 
-// Semanas lunes→domingo, de la más reciente a la más vieja. La en curso se ofrece pero
-// avisa: todavía no tiene su conteo del domingo.
+// ── Semanas ─────────────────────────────────────────────────────────────────
+// El período SIEMPRE es de semanas enteras (lunes→domingo), porque el conteo del depósito es
+// semanal. Se puede elegir cualquier día con el calendario, pero al lado se muestra la semana
+// completa que se toma, con el año: nada se estira sin que se vea.
 const iso = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const ddmm = (s: string) => `${s.slice(8, 10)}/${s.slice(5, 7)}`;
-// "07/12 al 13/12/2026"; si la semana cruza el año, con el año en las dos puntas.
-const rango = (lunes: string, domingo: string) =>
-  lunes.slice(0, 4) === domingo.slice(0, 4)
-    ? `${ddmm(lunes)} al ${ddmm(domingo)}/${domingo.slice(0, 4)}`
-    : `${ddmm(lunes)}/${lunes.slice(0, 4)} al ${ddmm(domingo)}/${domingo.slice(0, 4)}`;
-function semanas(cuantas: number): { lunes: string; domingo: string }[] {
-  const hoy = new Date();
-  const lunes = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - ((hoy.getDay() + 6) % 7));
-  return Array.from({ length: cuantas }, (_, i) => {
-    const l = new Date(lunes.getFullYear(), lunes.getMonth(), lunes.getDate() - 7 * i);
-    const d = new Date(l.getFullYear(), l.getMonth(), l.getDate() + 6);
-    return { lunes: iso(l), domingo: iso(d) };
-  });
-}
-const SEMANAS = semanas(52);
+const fecha = (s: string) => `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}`;
+const deIso = (s: string) => new Date(Number(s.slice(0, 4)), Number(s.slice(5, 7)) - 1, Number(s.slice(8, 10)));
+const mas = (s: string, dias: number) => {
+  const d = deIso(s);
+  d.setDate(d.getDate() + dias);
+  return iso(d);
+};
+const lunesDe = (s: string) => mas(s, -((deIso(s).getDay() + 6) % 7));
+const domingoDe = (s: string) => mas(lunesDe(s), 6);
+
+const HOY = iso(new Date());
+const LUNES_ACTUAL = lunesDe(HOY);
+// Atajos: semanas COMPLETAS anteriores a la actual (la en curso no tiene su conteo todavía).
+const ATAJOS = [1, 4, 8, 12].map((n) => ({
+  n,
+  label: n === 1 ? 'Última semana' : `Últimas ${n}`,
+  desde: mas(LUNES_ACTUAL, -7 * n),
+  hasta: mas(LUNES_ACTUAL, -1),
+}));
+const DEFAULT = ATAJOS.find((a) => a.n === 8)!;
 
 type Vista = 'producto' | 'area';
 
 export function ConsumoRealPanel() {
-  // Default: las 8 semanas completas anteriores a la actual.
-  const [desde, setDesde] = useState(SEMANAS[8]!.lunes);
-  const [hasta, setHasta] = useState(SEMANAS[1]!.domingo);
+  const [desde, setDesde] = useState(DEFAULT.desde); // siempre un lunes
+  const [hasta, setHasta] = useState(DEFAULT.hasta); // siempre un domingo
   const [vista, setVista] = useState<Vista>('producto');
   const [texto, setTexto] = useState('');
   const [area, setArea] = useState('');
   const [soloConteo, setSoloConteo] = useState(false);
+  const [abierto, setAbierto] = useState(false);
 
   const { data, isLoading, isError, error } = useQuery({
     queryKey: ['consumos-real', desde, hasta],
@@ -85,85 +93,137 @@ export function ConsumoRealPanel() {
     vista === 'producto'
       ? productos.reduce((s, p) => s + (p.costo ?? 0), 0)
       : areas.reduce((s, a) => s + (a.costo ?? 0), 0);
-  const incluyeEnCurso = hasta >= SEMANAS[0]!.lunes;
+  const semanas = Math.round((deIso(hasta).getTime() - deIso(desde).getTime()) / 86_400_000 + 1) / 7;
+  const atajo = ATAJOS.find((a) => a.desde === desde && a.hasta === hasta);
+  const incluyeEnCurso = hasta >= LUNES_ACTUAL;
+
+  // Elegir un día cualquiera → se toma su semana entera. Si las puntas se cruzan, se acomodan.
+  const elegirDesde = (dia: string) => {
+    if (!dia) return;
+    const l = lunesDe(dia > HOY ? HOY : dia);
+    setDesde(l);
+    if (l > hasta) setHasta(domingoDe(l));
+  };
+  const elegirHasta = (dia: string) => {
+    if (!dia) return;
+    const d = domingoDe(dia > HOY ? HOY : dia);
+    setHasta(d);
+    if (d < desde) setDesde(lunesDe(d));
+  };
+
+  const chips: ChipFiltro[] = [];
+  if (vista === 'area' && area) {
+    const nombre = areaOpts.find(([id]) => String(id) === area)?.[1] ?? area;
+    chips.push({ key: 'area', label: `Área: ${nombre}`, onQuitar: () => setArea('') });
+  }
+  if (vista === 'producto' && soloConteo) chips.push({ key: 'conteo', label: 'Solo con conteo', onQuitar: () => setSoloConteo(false) });
+  if (q) chips.push({ key: 'texto', label: `Buscar: ${texto.trim()}`, onQuitar: () => setTexto('') });
 
   return (
-    <section className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-semibold">Consumo real</h2>
-          <p className="text-sm text-slate-500">
-            {data
-              ? `Semanas del ${rango(data.desde, data.hasta)} (${data.semanas} sem) · costo ${ars0.format(costo)}`
-              : 'Cargando…'}
-          </p>
-          <p className="mt-1 max-w-3xl text-xs text-slate-500">
-            {vista === 'producto'
-              ? 'Por producto: lo que salió a las áreas, menos lo que devolvieron, menos lo que el conteo del domingo del depósito encontró de más. El faltante del conteo va aparte y no se suma.'
-              : 'Por área: lo que recibió cada área menos lo que devolvió. Sin la corrección del conteo, que es del depósito y no dice a qué área corresponde.'}
-          </p>
-          {incluyeEnCurso && (
-            <p className="mt-1 text-xs text-amber-700">La semana en curso todavía no tiene su conteo del domingo.</p>
-          )}
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex overflow-hidden rounded-lg border border-slate-300 text-sm">
-            {(['producto', 'area'] as const).map((v) => (
-              <button
-                key={v}
-                type="button"
-                onClick={() => setVista(v)}
-                className={`px-3 py-2 ${vista === v ? 'bg-sky-600 text-white' : 'bg-white text-slate-600 hover:bg-slate-50'}`}
-              >
-                {v === 'producto' ? 'Por producto' : 'Por área'}
-              </button>
-            ))}
-          </div>
-          <input type="search" className={inputCls} placeholder="Buscar producto…" value={texto} onChange={(e) => setTexto(e.target.value)} />
-          {vista === 'producto' ? (
-            <label className="flex items-center gap-1 text-sm text-slate-500">
-              <input type="checkbox" checked={soloConteo} onChange={(e) => setSoloConteo(e.target.checked)} />
-              Solo con conteo
-            </label>
-          ) : (
-            <select className={inputCls} value={area} onChange={(e) => setArea(e.target.value)}>
-              <option value="">Todas las áreas</option>
-              {areaOpts.map(([id, nombre]) => (
-                <option key={id} value={id}>
-                  {nombre}
-                </option>
-              ))}
-            </select>
-          )}
-          <label className="flex items-center gap-1 text-sm text-slate-500">
-            Desde la semana del
-            <select
-              className={inputCls}
-              value={desde}
-              onChange={(e) => {
-                setDesde(e.target.value);
-                if (e.target.value > hasta) setHasta(SEMANAS.find((s) => s.lunes === e.target.value)!.domingo);
-              }}
-            >
-              {SEMANAS.map((s) => (
-                <option key={s.lunes} value={s.lunes}>
-                  {rango(s.lunes, s.domingo)}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="flex items-center gap-1 text-sm text-slate-500">
-            hasta la del
-            <select className={inputCls} value={hasta} onChange={(e) => setHasta(e.target.value)}>
-              {SEMANAS.filter((s) => s.lunes >= desde).map((s) => (
-                <option key={s.domingo} value={s.domingo}>
-                  {rango(s.lunes, s.domingo)}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+    <section className="space-y-4">
+      <div>
+        <h2 className="text-xl font-semibold">Consumo real</h2>
+        <p className="text-sm text-slate-500">
+          Semanas del <strong className="font-medium text-slate-700">lunes {fecha(desde)}</strong> al{' '}
+          <strong className="font-medium text-slate-700">domingo {fecha(hasta)}</strong> ({semanas} sem)
+          {data && ` · costo ${ars0.format(costo)}`}
+        </p>
+        <p className="mt-1 max-w-3xl text-xs text-slate-500">
+          {vista === 'producto'
+            ? 'Por producto: lo que salió a las áreas, menos lo que devolvieron, menos lo que el conteo del domingo del depósito encontró de más. El faltante del conteo va aparte y no se suma.'
+            : 'Por área: lo que recibió cada área menos lo que devolvió. Sin la corrección del conteo, que es del depósito y no dice a qué área corresponde.'}
+        </p>
+        {incluyeEnCurso && (
+          <p className="mt-1 text-xs text-amber-700">Incluye la semana en curso, que todavía no tiene su conteo del domingo.</p>
+        )}
       </div>
+
+      <BarraFiltros
+        abierto={abierto}
+        onToggle={() => setAbierto((v) => !v)}
+        chips={chips}
+        onLimpiar={() => {
+          setArea('');
+          setSoloConteo(false);
+          setTexto('');
+        }}
+        principal={
+          <>
+            <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5">
+              {(['producto', 'area'] as const).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => setVista(v)}
+                  className={`rounded-md px-3 py-1.5 text-sm font-medium transition ${
+                    vista === v ? 'bg-sky-600 text-white' : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {v === 'producto' ? 'Por producto' : 'Por área'}
+                </button>
+              ))}
+            </div>
+            <div className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5">
+              {ATAJOS.map((a) => (
+                <button
+                  key={a.n}
+                  type="button"
+                  onClick={() => {
+                    setDesde(a.desde);
+                    setHasta(a.hasta);
+                  }}
+                  title={`Lunes ${fecha(a.desde)} al domingo ${fecha(a.hasta)}`}
+                  className={`rounded-md px-3 py-1.5 text-sm font-medium transition ${
+                    atajo?.n === a.n ? 'bg-sky-600 text-white' : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {a.label}
+                </button>
+              ))}
+            </div>
+            <div className="relative">
+              <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">
+                <IconoLupa />
+              </span>
+              <input
+                value={texto}
+                onChange={(e) => setTexto(e.target.value)}
+                placeholder="Buscar producto…"
+                className={`${CLS_INPUT} w-56 pl-9`}
+              />
+            </div>
+          </>
+        }
+        avanzados={
+          <>
+            <Campo label={`Desde (se toma desde el lunes ${fecha(desde)})`}>
+              <input type="date" value={desde} max={HOY} onChange={(e) => elegirDesde(e.target.value)} className={CLS_INPUT} />
+            </Campo>
+            <Campo label={`Hasta (se toma hasta el domingo ${fecha(hasta)})`}>
+              <input type="date" value={hasta} max={domingoDe(HOY)} onChange={(e) => elegirHasta(e.target.value)} className={CLS_INPUT} />
+            </Campo>
+            {vista === 'area' ? (
+              <Campo label="Área">
+                <select value={area} onChange={(e) => setArea(e.target.value)} className={CLS_INPUT}>
+                  <option value="">Todas</option>
+                  {areaOpts.map(([id, nombre]) => (
+                    <option key={id} value={id}>
+                      {nombre}
+                    </option>
+                  ))}
+                </select>
+              </Campo>
+            ) : (
+              <Campo label="Conteo del domingo">
+                <label className="flex h-[38px] items-center gap-2 text-sm text-slate-600">
+                  <input type="checkbox" checked={soloConteo} onChange={(e) => setSoloConteo(e.target.checked)} />
+                  Solo productos con conteo
+                </label>
+              </Campo>
+            )}
+          </>
+        }
+      />
 
       {isError && <p className="rounded-lg bg-rose-50 px-4 py-3 text-sm text-rose-700">Error: {(error as Error).message}</p>}
       {isLoading && <p className="text-slate-500">Cargando consumo real…</p>}
