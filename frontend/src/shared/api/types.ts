@@ -293,6 +293,58 @@ export interface Consumos {
   items: ConsumoArea[];
 }
 
+// ── Consumo real (corregido por el conteo) y alertas de abastecimiento ───────
+export interface ConsumoRealItem {
+  producto_3c: string;
+  producto_nombre: string | null;
+  unidad_base: string | null;
+  area_dep_3c: number;
+  area_nombre: string | null;
+  abastecido: number;
+  devuelto: number;
+  consumo_real: number;
+  faltante: number;
+  promedio_semanal: number;
+  precio_vigente: number | null;
+  costo: number | null;
+}
+export interface SinRepartirItem {
+  producto_3c: string;
+  producto_nombre: string | null;
+  unidad_base: string | null;
+  positivo: number;
+  negativo: number;
+}
+export interface ConsumoReal {
+  desde: string;
+  hasta: string;
+  semanas: number;
+  costo_total: number;
+  items: ConsumoRealItem[];
+  sin_repartir: SinRepartirItem[];
+}
+export interface AlertaItem {
+  fecha: string;
+  producto_3c: string;
+  producto_nombre: string | null;
+  unidad_base: string | null;
+  area_dep_3c: number;
+  area_nombre: string | null;
+  cantidad: number;
+  mediana: number;
+  veces: number;
+  muestras: number;
+  exceso_valor: number | null;
+  revision: { nota: string | null; revisado_por: string | null; revisado_en: string } | null;
+}
+export interface Alertas {
+  desde: string;
+  hasta: string;
+  regla: { factor: number; ventana_dias: number; min_muestras: number };
+  pendientes: number;
+  items: AlertaItem[];
+}
+
 // ── Proveedores + gasto (compras reales) ─────────────────────────────────────
 export interface Proveedor {
   id: number;

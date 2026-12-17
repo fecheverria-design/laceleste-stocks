@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 import { Bar, BarChart, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { apiGet } from '../../shared/api/client';
 import type { Consumos } from '../../shared/api/types';
+import { AlertasPanel } from './AlertasPanel';
+import { ConsumoRealPanel } from './ConsumoRealPanel';
 
 const nf = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 1 });
 const nf0 = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 0 });
@@ -25,7 +27,7 @@ const COLORS = ['#0284c7', '#0ea5e9', '#06b6d4', '#14b8a6', '#22c55e', '#84cc16'
 const inputCls =
   'rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-sky-500 focus:ring-1 focus:ring-sky-500';
 
-export function ConsumosPage() {
+function AbastecidoPanel() {
   const [desde, setDesde] = useState(haceSemanas(12));
   const [hasta, setHasta] = useState(hoyYmd());
   const [texto, setTexto] = useState('');
@@ -248,5 +250,44 @@ export function ConsumosPage() {
         </>
       )}
     </section>
+  );
+}
+
+// Tres miradas sobre lo que sale de FABRICA a las áreas:
+//   ABASTECIDO    → lo que salió, tal cual (la vista de siempre).
+//   CONSUMO REAL  → lo que salió menos lo que el conteo del domingo devolvió.
+//   ALERTAS       → los días en que a un área se le abasteció mucho más de lo normal.
+const SOLAPAS = [
+  { id: 'abastecido', label: 'Abastecido' },
+  { id: 'real', label: 'Consumo real' },
+  { id: 'alertas', label: 'Alertas' },
+] as const;
+
+type Solapa = (typeof SOLAPAS)[number]['id'];
+
+export function ConsumosPage() {
+  const [solapa, setSolapa] = useState<Solapa>('abastecido');
+  return (
+    <div>
+      <div className="mb-5 flex gap-1 border-b border-slate-200">
+        {SOLAPAS.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            onClick={() => setSolapa(s.id)}
+            className={`-mb-px border-b-2 px-4 py-2 text-sm font-medium transition ${
+              solapa === s.id
+                ? 'border-sky-500 text-sky-700'
+                : 'border-transparent text-slate-500 hover:border-slate-300 hover:text-slate-700'
+            }`}
+          >
+            {s.label}
+          </button>
+        ))}
+      </div>
+      {solapa === 'abastecido' && <AbastecidoPanel />}
+      {solapa === 'real' && <ConsumoRealPanel />}
+      {solapa === 'alertas' && <AlertasPanel />}
+    </div>
   );
 }

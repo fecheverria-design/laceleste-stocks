@@ -94,7 +94,26 @@ genera un movimiento de tipo `INVENTARIO` con la diferencia contra el balde 101.
 Cuánto consume cada área. Es **todo lo que salió de Fábrica hacia un área** en el período,
 excluyendo lo que va a otros depósitos y a los baldes. Muestra el total, el **promedio semanal**
 (el total dividido por las semanas del período) y el **costo** valorizado al precio vigente.
-Los productos sin precio suman cantidad pero no suman costo.
+Los productos sin precio suman cantidad pero no suman costo. Tiene tres solapas:
+
+- **Abastecido** — lo de arriba: lo que salió, tal cual.
+- **Consumo real** — lo abastecido **menos lo que devolvió el conteo del domingo**. Si el depósito
+  cargó 5000 en vez de 500, el conteo encuentra 4500 de más en Fábrica y los ajusta (positivo,
+  contra el balde 101): eso se descuenta del consumo, **repartido entre las áreas según lo que se
+  le abasteció a cada una esa semana**. El **faltante** del conteo (ajuste negativo) va en su
+  columna y no se suma. Semanas de lunes a domingo; un ajuste cargado el lunes cuenta para la
+  semana que terminó el domingo (a veces el conteo se carga al día siguiente). Solo cuentan los
+  AJUSTE de 3c o del conteo de la app, **nunca** los recuentos de la foto horaria de 3c. Si el
+  conteo devolvió más de lo que se abasteció, el consumo queda en 0 y el resto aparece abajo como
+  *"no se pudo repartir"* (suele ser una recepción mal cargada en 3c, no consumo).
+- **Alertas** — los días en que a un área se le abasteció **más de 3 veces lo normal** de un
+  producto (la mediana de las 8 semanas anteriores, con al menos 4 días de antecedentes). Sale de
+  lo que entra cada hora desde la app de Tincho, así que se ve en el día. Ordenada por **cuánto
+  vale lo que se fue de más** ((abastecido − lo normal) × precio vigente). Cada una se marca como
+  revisada con una nota; queda a nombre de quien la marcó.
+
+⚠ El consumo (las tres solapas) depende de que los **movimientos de 3c estén importados**: la app
+de Tincho cubre ~70 productos por semana y 3c ~200. Ver la sección 7.
 
 ### Desempeño del depósito
 Tiene dos solapas, y responden preguntas distintas.
@@ -279,6 +298,13 @@ Por orden, que es el orden en que suelen aparecer los problemas:
 | `import:movimientos` | `HISTORICO MOVIMIENTOS` | Movimientos históricos de 3c |
 | `import:inventario` | `STOCKSDEFINITIVO` | La foto del stock contado |
 | `import:proveedores` | Maestro de proveedores | Nombres y CUIT |
+
+**Los movimientos de 3c, una vez por semana** (tu planilla `MOVIMIENTOS HISTORICOS`, hojas
+*MOVIMIENTOS DE STOCK DIARIOS* + *AJUSTES DE STOCK* + *OTROS*): se cargan al espejo con
+`import:movimientos3c` y se aplica el período con `movimientos3c:aplicar --desde --hasta`, que
+anula lo que trajo el sync de Tincho en ese rango y deja lo de 3c (que es el conjunto completo).
+Si se corta, los Consumos se quedan con la mitad de los productos sin avisar: pasó del 08/09 al
+13/12/2026.
 
 Todos son idempotentes. **La excepción a tener en cuenta:** el import de movimientos deduplica por
 el número de 3c, y los movimientos que trae el sync no tienen ese número — así que importar un

@@ -414,3 +414,24 @@ export const abastecimientoRevisiones = pgTable(
     index('idx_abast_revision_fecha').on(t.fecha),
   ],
 );
+
+// El check "revisado" de la alerta de abastecimiento atípico (consumo real, J 2026-10-22).
+// Misma clave que el caso de la alerta: un abastecimiento = (día, área, producto).
+export const consumoAlertaRevisiones = pgTable(
+  'consumo_alerta_revisiones',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    fecha: date('fecha').notNull(),
+    areaDep3c: integer('area_dep_3c').notNull(),
+    producto3c: varchar('producto_3c', { length: 32 }).notNull(),
+    nota: text('nota'),
+    usuarioId: integer('usuario_id')
+      .notNull()
+      .references(() => usuarios.id),
+    revisadoEn: timestamp('revisado_en', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('uq_consumo_alerta_revision').on(t.fecha, t.areaDep3c, t.producto3c),
+    index('idx_consumo_alerta_revision_fecha').on(t.fecha),
+  ],
+);
