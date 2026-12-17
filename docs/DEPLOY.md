@@ -1,12 +1,13 @@
 # DEPLOY — la app en el servidor (LXC del Proxmox)
 
-Estado: **el empaquetado está hecho y probado; el LXC todavía no existe.**
+Estado: **en producción desde el 2026-07-17** en el LXC 105 (`modulocompras`, IP `10.10.10.105`).
 
-La app corre en un LXC del Proxmox propio, publicada como `stocks.plataformaceleste.com`.
+La app corre en un LXC del Proxmox propio, publicada como **`modulocompras.plataformaceleste.com`**.
+(`stocks.plataformaceleste.com` NO existe: da el `404 page not found` de Traefik.)
 El camino a internet ya existía y no lo tocamos:
 
 ```
-stocks.plataformaceleste.com → Cloudflare Tunnel → Traefik (10.10.10.10:80) → IP_DEL_LXC:8080
+modulocompras.plataformaceleste.com → Cloudflare Tunnel → Traefik (10.10.10.10:80) → IP_DEL_LXC:8080
                                [ya andaba]          [un .yml, lo hace manejar_links]
 ```
 
@@ -117,7 +118,7 @@ del paso 2.
 
 `python menu.py` → *Manejar links* → agregar:
 
-- subdominio: `stocks`
+- subdominio: `modulocompras` (así quedó publicado; la ruta vive en `modulocompras.yml` de Traefik)
 - IP interna: la del LXC (o el CT ID, que la resuelve solo)
 - puerto: `8080` (el `WEB_PORT` del `.env`)
 
@@ -171,6 +172,30 @@ docker compose -f docker-compose.prod.yml exec backend npm run usuarios -- lista
 Los scripts de operación andan adentro del contenedor porque la imagen del backend conserva
 `src/` y las devDependencies (`tsx`) **a propósito** — está comentado en `backend/Dockerfile`.
 Sacarlas para achicar la imagen rompe los syncs y el ABM de usuarios.
+
+### Si no se puede entrar a la app
+
+Pasó dos veces (2026-10-01 y 2026-11-07 → 2026-12-17): el disco compartido del Proxmox
+(`pve/data`) se llena, sistemas lo agranda, pero **el LXC queda en solo-lectura hasta que se
+reinicia**. Se ve así: el front carga, el login falla y `/api/health` da `db: down` aunque el
+contenedor de Postgres diga *healthy*.
+
+```bash
+curl -s https://modulocompras.plataformaceleste.com/api/health   # ¿db: down?
+pct exec 105 -- touch /root/.rw                                   # falla = solo-lectura
+lvs pve/data                                                      # Data% del pool (desde el host)
+
+# Arreglo (con el pool ya agrandado, Data% < 90): apagar, reparar, prender
+pct stop 105 && pct fsck 105 && pct start 105                     # fsck exit 1 = corrigió
+```
+
+Después: sacar un backup (`/root/backup-db.sh`), correr `sync:3c -- --dias=45` y los syncs de
+Tincho con `--desde=<día del corte> --hasta=<hoy>` (la ventana automática es de 3 días). El
+stock no se rompe por el orden: la foto horaria de 3c lo vuelve a fijar.
+
+Si `/api/health` da `ok` pero un sync de Tincho falla con **401**, cambió la clave del usuario
+de `COMPANERO_API_USER/PASS` en el `.env`: corregirla y recrear el backend
+(`docker compose -f docker-compose.prod.yml up -d backend`; `env_file` solo se lee al crear).
 
 ## Qué se probó (2026-07-16, en la PC de J)
 

@@ -7,7 +7,7 @@
 **Dónde vive ya está decidido y el empaquetado ya está hecho.** El runbook completo, paso por
 paso, está en **`docs/DEPLOY.md`**. Esto es solo el resumen.
 
-El servidor es un **LXC del Proxmox propio**, publicado como `stocks.plataformaceleste.com`.
+El servidor es un **LXC del Proxmox propio**, publicado como `modulocompras.plataformaceleste.com`.
 Todo el camino a internet ya existía y no se toca: Cloudflare Tunnel → Traefik (10.10.10.10)
 → IP interna:puerto. Los scripts de infra (`deploy_lxc`, `manejar_links`, `abrir_proxmox`)
 viven fuera de este repo, en `scripts_servidor`: **ahí hay apps productivas de la empresa, se
