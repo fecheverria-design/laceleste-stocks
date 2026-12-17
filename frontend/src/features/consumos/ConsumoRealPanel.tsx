@@ -23,6 +23,11 @@ const inputCls =
 const iso = (d: Date) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const ddmm = (s: string) => `${s.slice(8, 10)}/${s.slice(5, 7)}`;
+// "07/12 al 13/12/2026"; si la semana cruza el año, con el año en las dos puntas.
+const rango = (lunes: string, domingo: string) =>
+  lunes.slice(0, 4) === domingo.slice(0, 4)
+    ? `${ddmm(lunes)} al ${ddmm(domingo)}/${domingo.slice(0, 4)}`
+    : `${ddmm(lunes)}/${lunes.slice(0, 4)} al ${ddmm(domingo)}/${domingo.slice(0, 4)}`;
 function semanas(cuantas: number): { lunes: string; domingo: string }[] {
   const hoy = new Date();
   const lunes = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - ((hoy.getDay() + 6) % 7));
@@ -89,7 +94,7 @@ export function ConsumoRealPanel() {
           <h2 className="text-xl font-semibold">Consumo real</h2>
           <p className="text-sm text-slate-500">
             {data
-              ? `Semanas del ${ddmm(data.desde)} al ${ddmm(data.hasta)} (${data.semanas} sem) · costo ${ars0.format(costo)}`
+              ? `Semanas del ${rango(data.desde, data.hasta)} (${data.semanas} sem) · costo ${ars0.format(costo)}`
               : 'Cargando…'}
           </p>
           <p className="mt-1 max-w-3xl text-xs text-slate-500">
@@ -142,7 +147,7 @@ export function ConsumoRealPanel() {
             >
               {SEMANAS.map((s) => (
                 <option key={s.lunes} value={s.lunes}>
-                  {ddmm(s.lunes)} al {ddmm(s.domingo)}
+                  {rango(s.lunes, s.domingo)}
                 </option>
               ))}
             </select>
@@ -152,7 +157,7 @@ export function ConsumoRealPanel() {
             <select className={inputCls} value={hasta} onChange={(e) => setHasta(e.target.value)}>
               {SEMANAS.filter((s) => s.lunes >= desde).map((s) => (
                 <option key={s.domingo} value={s.domingo}>
-                  {ddmm(s.lunes)} al {ddmm(s.domingo)}
+                  {rango(s.lunes, s.domingo)}
                 </option>
               ))}
             </select>
