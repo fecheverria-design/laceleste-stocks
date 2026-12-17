@@ -1,19 +1,20 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // CONSUMO REAL y ALERTA DE ABASTECIMIENTO ATÍPICO — lógica pura (sin DB), testeada en
-// tests/consumo-real.test.ts. Pedido de J 2026-10-22, diseño validado con datos el 17/12.
+// tests/consumo-real.test.ts. Pedido de J 2026-10-22; reglas corregidas por J el 17/12.
 //
-// El problema: el consumo se mide por lo que sale de FABRICA a cada área (RINT). Si el
-// depósito carga 5000 en vez de 500, el conteo del domingo lo devuelve con un ajuste
-// POSITIVO y, sin corregir, el consumo queda inflado.
+// El problema: el consumo se mide por lo que sale de FABRICA a las áreas (RINT). Si el
+// depósito carga 5000 en vez de 500, el conteo del domingo lo encuentra de más en FABRICA y
+// lo ajusta (positivo, contra el balde 101): sin corregir, el consumo queda inflado.
 //
-// Las reglas (decisiones de J):
-//   · El ajuste POSITIVO de FABRICA de la semana se descuenta del abastecido, REPARTIDO
-//     entre las áreas en proporción a lo que se le abasteció a cada una esa semana.
-//   · El ajuste NEGATIVO (faltante del conteo) NO se suma al consumo: se muestra aparte,
-//     repartido igual.
-//   · Tope: lo devuelto a un área nunca supera lo que se le abasteció. Si el ajuste es más
-//     grande que todo lo abastecido, el exceso no es una corrección del consumo (es otra
-//     cosa: una recepción mal cargada, un conteo anterior) y queda como `sin_repartir`.
+// Las reglas (J, 17/12):
+//   · Vale SOLO el conteo del domingo DEL DEPÓSITO (FABRICA). Los conteos de las áreas se
+//     hacen mal y no se usan; los ajustes sueltos de mitad de semana tampoco.
+//   · La corrección es POR PRODUCTO, en total: el conteo es del depósito y no dice a qué
+//     área (ni a qué remito) corresponde lo que sobró, así que NO se reparte entre áreas.
+//   · consumo real = abastecido neto (salidas − devoluciones de las áreas) − conteo de más.
+//     Tope en 0: si el conteo encontró más de lo que salió, el resto queda a la vista como
+//     `conteoSinExplicar` (suele ser una recepción mal cargada, no consumo).
+//   · El faltante del conteo (ajuste negativo) se muestra aparte y NO suma al consumo.
 //
 // La semana es lunes→domingo. El conteo se hace el domingo, pero a veces se carga en 3c el
 // LUNES (medido: 12/10, 26/10, 09/11): por eso el ajuste se asigna a la semana de
@@ -44,8 +45,7 @@ const r3 = (n: number): number => Math.round(n * 1000) / 1000;
 export interface AbastecidoSemana {
   semana: string; // lunes YYYY-MM-DD
   producto3c: string;
-  areaDep3c: number;
-  abastecido: number;
+  abastecido: number; // neto de todas las áreas: salidas − devoluciones
 }
 
 export interface AjusteSemana {
@@ -58,88 +58,51 @@ export interface AjusteSemana {
 export interface ConsumoRealSemana {
   semana: string;
   producto3c: string;
-  areaDep3c: number;
   abastecido: number;
-  devuelto: number; // parte del ajuste positivo que le toca al área (≤ abastecido)
-  faltante: number; // parte del ajuste negativo que le toca al área (aparte, no suma)
-  consumoReal: number; // abastecido − devuelto
-}
-
-export interface AjusteSinRepartir {
-  semana: string;
-  producto3c: string;
-  positivo: number; // exceso del ajuste positivo sobre todo lo abastecido
-  negativo: number; // faltante de una semana sin abastecimientos (no hay a quién asignarlo)
+  conteoMas: number; // lo que el conteo encontró de más y se descuenta (≤ abastecido)
+  conteoSinExplicar: number; // lo que el conteo encontró de más POR ENCIMA de lo que salió
+  conteoMenos: number; // faltante del conteo: aparte, no suma
+  consumoReal: number; // abastecido − conteoMas
 }
 
 /**
- * Reparte los ajustes de FABRICA de cada (semana, producto) entre las áreas abastecidas,
- * en proporción a lo abastecido. Devuelve el detalle por área y lo que no se pudo repartir.
+ * Corrige el abastecido de cada (semana, producto) con el conteo del domingo del depósito.
+ * Incluye también las semanas con conteo y sin abastecimientos (consumo 0), para que el
+ * faltante o el sobrante de esas semanas quede a la vista en su producto.
  */
-export function repartirAjustes(
-  abastecidos: AbastecidoSemana[],
-  ajustes: AjusteSemana[],
-): { items: ConsumoRealSemana[]; sinRepartir: AjusteSinRepartir[] } {
+export function corregirPorConteo(abastecidos: AbastecidoSemana[], ajustes: AjusteSemana[]): ConsumoRealSemana[] {
   const clave = (semana: string, producto: string): string => `${semana}|${producto}`;
-
-  const porGrupo = new Map<string, AbastecidoSemana[]>();
-  for (const a of abastecidos) {
-    if (a.abastecido <= 0) continue;
-    const k = clave(a.semana, a.producto3c);
-    const g = porGrupo.get(k);
-    if (g) g.push(a);
-    else porGrupo.set(k, [a]);
-  }
-  const ajustePorGrupo = new Map<string, AjusteSemana>();
+  const filas = new Map<string, { semana: string; producto3c: string; abastecido: number; positivo: number; negativo: number }>();
+  const fila = (semana: string, producto3c: string) => {
+    const k = clave(semana, producto3c);
+    let f = filas.get(k);
+    if (!f) filas.set(k, (f = { semana, producto3c, abastecido: 0, positivo: 0, negativo: 0 }));
+    return f;
+  };
+  for (const a of abastecidos) fila(a.semana, a.producto3c).abastecido += a.abastecido;
   for (const aj of ajustes) {
-    const k = clave(aj.semana, aj.producto3c);
-    const prev = ajustePorGrupo.get(k);
-    ajustePorGrupo.set(k, {
-      semana: aj.semana,
-      producto3c: aj.producto3c,
-      positivo: (prev?.positivo ?? 0) + aj.positivo,
-      negativo: (prev?.negativo ?? 0) + aj.negativo,
+    const f = fila(aj.semana, aj.producto3c);
+    f.positivo += aj.positivo;
+    f.negativo += aj.negativo;
+  }
+
+  const salida: ConsumoRealSemana[] = [];
+  for (const f of filas.values()) {
+    const abastecido = Math.max(0, f.abastecido); // una semana con más devolución que salida no es consumo negativo
+    if (abastecido === 0 && f.positivo === 0 && f.negativo === 0) continue;
+    const conteoMas = Math.min(f.positivo, abastecido);
+    salida.push({
+      semana: f.semana,
+      producto3c: f.producto3c,
+      abastecido: r3(abastecido),
+      conteoMas: r3(conteoMas),
+      conteoSinExplicar: r3(f.positivo - conteoMas),
+      conteoMenos: r3(f.negativo),
+      consumoReal: r3(abastecido - conteoMas),
     });
   }
-
-  const items: ConsumoRealSemana[] = [];
-  const sinRepartir: AjusteSinRepartir[] = [];
-
-  for (const [k, grupo] of porGrupo) {
-    const total = grupo.reduce((s, a) => s + a.abastecido, 0);
-    const aj = ajustePorGrupo.get(k);
-    const positivo = aj?.positivo ?? 0;
-    const negativo = aj?.negativo ?? 0;
-    // Tope: no se puede devolver más de lo que salió.
-    const positivoRepartible = Math.min(positivo, total);
-    for (const a of grupo) {
-      const parte = a.abastecido / total;
-      const devuelto = r3(positivoRepartible * parte);
-      items.push({
-        semana: a.semana,
-        producto3c: a.producto3c,
-        areaDep3c: a.areaDep3c,
-        abastecido: r3(a.abastecido),
-        devuelto,
-        faltante: r3(negativo * parte),
-        consumoReal: r3(a.abastecido - devuelto),
-      });
-    }
-    if (positivo > total) {
-      sinRepartir.push({ semana: grupo[0]!.semana, producto3c: grupo[0]!.producto3c, positivo: r3(positivo - total), negativo: 0 });
-    }
-    ajustePorGrupo.delete(k);
-  }
-
-  // Ajustes de semanas sin ningún abastecimiento de ese producto: no hay a quién asignarlos.
-  for (const aj of ajustePorGrupo.values()) {
-    if (aj.positivo <= 0 && aj.negativo <= 0) continue;
-    sinRepartir.push({ semana: aj.semana, producto3c: aj.producto3c, positivo: r3(aj.positivo), negativo: r3(aj.negativo) });
-  }
-
-  items.sort((a, b) => a.semana.localeCompare(b.semana) || a.producto3c.localeCompare(b.producto3c) || a.areaDep3c - b.areaDep3c);
-  sinRepartir.sort((a, b) => a.semana.localeCompare(b.semana) || a.producto3c.localeCompare(b.producto3c));
-  return { items, sinRepartir };
+  salida.sort((a, b) => a.semana.localeCompare(b.semana) || a.producto3c.localeCompare(b.producto3c));
+  return salida;
 }
 
 // ── ALERTA ───────────────────────────────────────────────────────────────────

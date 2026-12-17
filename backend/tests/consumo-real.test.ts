@@ -3,7 +3,7 @@ import {
   detectarAlertas,
   lunesDe,
   mediana,
-  repartirAjustes,
+  corregirPorConteo,
   semanaDelAjuste,
   type AbastecimientoDia,
 } from '../src/domain/consumo-real.js';
@@ -25,98 +25,81 @@ describe('semanas', () => {
   });
 });
 
-describe('repartirAjustes', () => {
+describe('corregirPorConteo', () => {
   const S = '2026-10-12';
 
-  it('sin ajuste, el consumo real es lo abastecido', () => {
-    const { items, sinRepartir } = repartirAjustes([{ semana: S, producto3c: '511', areaDep3c: 48, abastecido: 4900 }], []);
-    expect(items).toEqual([
-      { semana: S, producto3c: '511', areaDep3c: 48, abastecido: 4900, devuelto: 0, faltante: 0, consumoReal: 4900 },
+  it('sin conteo, el consumo real es lo abastecido', () => {
+    expect(corregirPorConteo([{ semana: S, producto3c: '418', abastecido: 1600 }], [])).toEqual([
+      { semana: S, producto3c: '418', abastecido: 1600, conteoMas: 0, conteoSinExplicar: 0, conteoMenos: 0, consumoReal: 1600 },
     ]);
-    expect(sinRepartir).toEqual([]);
   });
 
-  it('el caso de J: abastecen 5000 en vez de 500 y el conteo devuelve 4500', () => {
-    const { items } = repartirAjustes(
-      [{ semana: S, producto3c: '511', areaDep3c: 48, abastecido: 5000 }],
+  it('el caso de J: abastecen 5000 en vez de 500 y el conteo del domingo encuentra 4500 de más', () => {
+    const [f] = corregirPorConteo(
+      [{ semana: S, producto3c: '511', abastecido: 5000 }],
       [{ semana: S, producto3c: '511', positivo: 4500, negativo: 0 }],
     );
-    expect(items[0]).toMatchObject({ abastecido: 5000, devuelto: 4500, consumoReal: 500 });
+    expect(f).toMatchObject({ abastecido: 5000, conteoMas: 4500, consumoReal: 500 });
   });
 
-  it('reparte el ajuste positivo en proporción a lo abastecido a cada área', () => {
-    const { items } = repartirAjustes(
+  it('la corrección es por PRODUCTO: suma lo de todas las áreas y no reparte', () => {
+    // El repository ya manda una fila por (semana, producto) con el neto de todas las áreas.
+    const r = corregirPorConteo(
       [
-        { semana: S, producto3c: '380', areaDep3c: 47, abastecido: 300 },
-        { semana: S, producto3c: '380', areaDep3c: 49, abastecido: 100 },
+        { semana: S, producto3c: '380', abastecido: 300 },
+        { semana: S, producto3c: '380', abastecido: 100 },
       ],
       [{ semana: S, producto3c: '380', positivo: 40, negativo: 0 }],
     );
-    expect(items.find((i) => i.areaDep3c === 47)).toMatchObject({ devuelto: 30, consumoReal: 270 });
-    expect(items.find((i) => i.areaDep3c === 49)).toMatchObject({ devuelto: 10, consumoReal: 90 });
+    expect(r).toEqual([expect.objectContaining({ abastecido: 400, conteoMas: 40, consumoReal: 360 })]);
   });
 
-  it('el ajuste NEGATIVO va aparte (faltante) y NO cambia el consumo', () => {
-    const { items } = repartirAjustes(
-      [
-        { semana: S, producto3c: '380', areaDep3c: 47, abastecido: 300 },
-        { semana: S, producto3c: '380', areaDep3c: 49, abastecido: 100 },
-      ],
+  it('el faltante (ajuste negativo) va aparte y NO cambia el consumo', () => {
+    const [f] = corregirPorConteo(
+      [{ semana: S, producto3c: '380', abastecido: 200 }],
       [{ semana: S, producto3c: '380', positivo: 0, negativo: 20 }],
     );
-    expect(items.find((i) => i.areaDep3c === 47)).toMatchObject({ faltante: 15, devuelto: 0, consumoReal: 300 });
-    expect(items.find((i) => i.areaDep3c === 49)).toMatchObject({ faltante: 5, devuelto: 0, consumoReal: 100 });
+    expect(f).toMatchObject({ conteoMenos: 20, conteoMas: 0, consumoReal: 200 });
   });
 
-  it('tope: nunca devuelve más de lo abastecido; el exceso queda sin repartir', () => {
-    const { items, sinRepartir } = repartirAjustes(
-      [{ semana: S, producto3c: '511', areaDep3c: 48, abastecido: 100 }],
+  it('tope en 0: si el conteo encontró más de lo que salió, el resto queda sin explicar', () => {
+    const [f] = corregirPorConteo(
+      [{ semana: S, producto3c: '511', abastecido: 100 }],
       [{ semana: S, producto3c: '511', positivo: 5000, negativo: 0 }],
     );
-    expect(items[0]).toMatchObject({ devuelto: 100, consumoReal: 0 });
-    expect(sinRepartir).toEqual([{ semana: S, producto3c: '511', positivo: 4900, negativo: 0 }]);
+    expect(f).toMatchObject({ conteoMas: 100, conteoSinExplicar: 4900, consumoReal: 0 });
   });
 
-  it('un ajuste de una semana sin abastecimientos de ese producto queda sin repartir', () => {
-    const { items, sinRepartir } = repartirAjustes(
-      [{ semana: S, producto3c: '511', areaDep3c: 48, abastecido: 100 }],
-      [{ semana: S, producto3c: '999', positivo: 10, negativo: 3 }],
-    );
-    expect(items).toHaveLength(1);
-    expect(sinRepartir).toEqual([{ semana: S, producto3c: '999', positivo: 10, negativo: 3 }]);
+  it('el JAMÓN CRUDO: una semana sin salidas pero con faltante queda a la vista en su producto', () => {
+    const r = corregirPorConteo([], [{ semana: '2026-11-30', producto3c: '419', positivo: 0, negativo: 7.79 }]);
+    expect(r).toEqual([
+      { semana: '2026-11-30', producto3c: '419', abastecido: 0, conteoMas: 0, conteoSinExplicar: 0, conteoMenos: 7.79, consumoReal: 0 },
+    ]);
   });
 
-  it('el ajuste de otra semana no se mezcla', () => {
-    const { items, sinRepartir } = repartirAjustes(
-      [{ semana: S, producto3c: '511', areaDep3c: 48, abastecido: 100 }],
+  it('una semana con más devolución que salida no da consumo negativo', () => {
+    const [f] = corregirPorConteo([{ semana: S, producto3c: '419', abastecido: -30 }], []);
+    expect(f).toBeUndefined(); // nada que mostrar: ni consumo ni conteo
+  });
+
+  it('el conteo de otra semana no se mezcla', () => {
+    const r = corregirPorConteo(
+      [{ semana: S, producto3c: '511', abastecido: 100 }],
       [{ semana: '2026-10-19', producto3c: '511', positivo: 50, negativo: 0 }],
     );
-    expect(items[0]).toMatchObject({ devuelto: 0, consumoReal: 100 });
-    expect(sinRepartir).toHaveLength(1);
+    expect(r.find((f) => f.semana === S)).toMatchObject({ conteoMas: 0, consumoReal: 100 });
+    expect(r.find((f) => f.semana === '2026-10-19')).toMatchObject({ abastecido: 0, conteoSinExplicar: 50 });
   });
 
-  it('varios ajustes de la misma semana se suman (domingo + lunes)', () => {
-    const { items } = repartirAjustes(
-      [{ semana: S, producto3c: '511', areaDep3c: 48, abastecido: 1000 }],
+  it('domingo + lunes de la misma semana se suman', () => {
+    const [f] = corregirPorConteo(
+      [{ semana: S, producto3c: '511', abastecido: 1000 }],
       [
         { semana: S, producto3c: '511', positivo: 100, negativo: 0 },
         { semana: S, producto3c: '511', positivo: 50, negativo: 10 },
       ],
     );
-    expect(items[0]).toMatchObject({ devuelto: 150, faltante: 10, consumoReal: 850 });
-  });
-
-  it('redondea a 3 decimales (numeric(12,3)) y la suma de lo devuelto cierra con el ajuste', () => {
-    const { items } = repartirAjustes(
-      [
-        { semana: S, producto3c: '1', areaDep3c: 1, abastecido: 1 },
-        { semana: S, producto3c: '1', areaDep3c: 2, abastecido: 1 },
-        { semana: S, producto3c: '1', areaDep3c: 3, abastecido: 1 },
-      ],
-      [{ semana: S, producto3c: '1', positivo: 1, negativo: 0 }],
-    );
-    for (const i of items) expect(i.devuelto).toBe(0.333);
-    expect(items.reduce((s, i) => s + i.devuelto, 0)).toBeCloseTo(1, 2);
+    expect(f).toMatchObject({ conteoMas: 150, conteoMenos: 10, consumoReal: 850 });
   });
 });
 

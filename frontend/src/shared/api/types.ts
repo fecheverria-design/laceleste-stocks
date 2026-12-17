@@ -294,34 +294,40 @@ export interface Consumos {
 }
 
 // ── Consumo real (corregido por el conteo) y alertas de abastecimiento ───────
-export interface ConsumoRealItem {
+export interface ConsumoRealProducto {
+  producto_3c: string;
+  producto_nombre: string | null;
+  unidad_base: string | null;
+  salidas: number;
+  devoluciones: number;
+  abastecido: number;
+  conteo_mas: number;
+  conteo_sin_explicar: number;
+  conteo_menos: number;
+  consumo_real: number;
+  promedio_semanal: number;
+  precio_vigente: number | null;
+  costo: number | null;
+}
+export interface ConsumoRealArea {
   producto_3c: string;
   producto_nombre: string | null;
   unidad_base: string | null;
   area_dep_3c: number;
   area_nombre: string | null;
-  abastecido: number;
-  devuelto: number;
-  consumo_real: number;
-  faltante: number;
+  salidas: number;
+  devoluciones: number;
+  neto: number;
   promedio_semanal: number;
-  precio_vigente: number | null;
   costo: number | null;
-}
-export interface SinRepartirItem {
-  producto_3c: string;
-  producto_nombre: string | null;
-  unidad_base: string | null;
-  positivo: number;
-  negativo: number;
 }
 export interface ConsumoReal {
   desde: string;
   hasta: string;
   semanas: number;
   costo_total: number;
-  items: ConsumoRealItem[];
-  sin_repartir: SinRepartirItem[];
+  por_producto: ConsumoRealProducto[];
+  por_area: ConsumoRealArea[];
 }
 export interface AlertaItem {
   fecha: string;

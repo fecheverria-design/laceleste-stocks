@@ -96,16 +96,18 @@ excluyendo lo que va a otros depósitos y a los baldes. Muestra el total, el **p
 (el total dividido por las semanas del período) y el **costo** valorizado al precio vigente.
 Los productos sin precio suman cantidad pero no suman costo. Tiene tres solapas:
 
-- **Abastecido** — lo de arriba: lo que salió, tal cual.
-- **Consumo real** — lo abastecido **menos lo que devolvió el conteo del domingo**. Si el depósito
-  cargó 5000 en vez de 500, el conteo encuentra 4500 de más en Fábrica y los ajusta (positivo,
-  contra el balde 101): eso se descuenta del consumo, **repartido entre las áreas según lo que se
-  le abasteció a cada una esa semana**. El **faltante** del conteo (ajuste negativo) va en su
-  columna y no se suma. Semanas de lunes a domingo; un ajuste cargado el lunes cuenta para la
-  semana que terminó el domingo (a veces el conteo se carga al día siguiente). Solo cuentan los
-  AJUSTE de 3c o del conteo de la app, **nunca** los recuentos de la foto horaria de 3c. Si el
-  conteo devolvió más de lo que se abasteció, el consumo queda en 0 y el resto aparece abajo como
-  *"no se pudo repartir"* (suele ser una recepción mal cargada en 3c, no consumo).
+- **Abastecido** — lo de arriba: lo que salió, **menos lo que el área devolvió** a Fábrica
+  (un Rint área→Fábrica, p. ej. 30 kg de jamón crudo el 01/12). Lo devuelto no se consumió.
+- **Consumo real** — se elige por **semanas** (lunes a domingo). Dos vistas:
+  - *Por producto*: lo que salió a las áreas, menos lo que devolvieron, **menos lo que el conteo
+    del domingo del depósito encontró de más**. Solo vale el conteo del depósito de los domingos
+    (o del lunes, cuando se carga un día tarde); los conteos de las áreas y los ajustes sueltos de
+    mitad de semana no cuentan (regla de J). El **faltante** del conteo va en su columna y no se
+    suma. Si el conteo encontró más de lo que salió, el consumo queda en 0 y el resto se marca
+    *"sin explicar"* (suele ser una recepción mal cargada en 3c). Nunca los recuentos de la foto
+    horaria de 3c.
+  - *Por área*: lo que recibió cada área menos lo que devolvió, **sin** la corrección del conteo:
+    el conteo es del depósito y no dice a qué área corresponde lo que sobró, así que no se reparte.
 - **Alertas** — los días en que a un área se le abasteció **más de 3 veces lo normal** de un
   producto (la mediana de las 8 semanas anteriores, con al menos 4 días de antecedentes). Sale de
   lo que entra cada hora desde la app de Tincho, así que se ve en el día. Ordenada por **cuánto

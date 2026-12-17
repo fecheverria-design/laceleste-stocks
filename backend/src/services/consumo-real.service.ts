@@ -4,7 +4,7 @@ import {
   ALERTA_VENTANA_DIAS,
   detectarAlertas,
   lunesDe,
-  repartirAjustes,
+  corregirPorConteo,
   sumarDias,
 } from '../domain/consumo-real.js';
 import {
@@ -23,36 +23,45 @@ import {
 const r3 = (n: number): number => Math.round(n * 1000) / 1000;
 const r2 = (n: number): number => Math.round(n * 100) / 100;
 
-export interface ConsumoRealItem {
+// Vista POR PRODUCTO: acá vive la corrección del conteo del domingo del depósito.
+export interface ConsumoRealProducto {
+  producto_3c: string;
+  producto_nombre: string | null;
+  unidad_base: string | null;
+  salidas: number; // FABRICA → áreas
+  devoluciones: number; // áreas → FABRICA
+  abastecido: number; // salidas − devoluciones (semana a semana, sin bajar de 0)
+  conteo_mas: number; // lo que el conteo del domingo encontró de más y se descuenta
+  conteo_sin_explicar: number; // lo que encontró de más POR ENCIMA de lo que salió
+  conteo_menos: number; // faltante del conteo: aparte, no suma
+  consumo_real: number; // abastecido − conteo_mas
+  promedio_semanal: number;
+  precio_vigente: number | null;
+  costo: number | null;
+}
+
+// Vista POR ÁREA: lo que recibió cada área neto de lo que devolvió. Sin corrección del
+// conteo: el conteo es del depósito y no dice a qué área corresponde (J, 17/12).
+export interface ConsumoRealArea {
   producto_3c: string;
   producto_nombre: string | null;
   unidad_base: string | null;
   area_dep_3c: number;
   area_nombre: string | null;
-  abastecido: number;
-  devuelto: number; // corregido por el ajuste positivo del conteo
-  consumo_real: number;
-  faltante: number; // ajuste negativo del conteo: aparte, no suma
-  promedio_semanal: number; // del consumo real
-  precio_vigente: number | null;
-  costo: number | null; // consumo_real × precio_vigente
-}
-
-export interface SinRepartirItem {
-  producto_3c: string;
-  producto_nombre: string | null;
-  unidad_base: string | null;
-  positivo: number;
-  negativo: number;
+  salidas: number;
+  devoluciones: number;
+  neto: number;
+  promedio_semanal: number;
+  costo: number | null;
 }
 
 export interface ConsumoReal {
   desde: string; // lunes
   hasta: string; // domingo
   semanas: number;
-  costo_total: number;
-  items: ConsumoRealItem[];
-  sin_repartir: SinRepartirItem[];
+  costo_total: number; // del consumo real (vista por producto)
+  por_producto: ConsumoRealProducto[];
+  por_area: ConsumoRealArea[];
 }
 
 /** Lleva [desde, hasta] a semanas enteras: del lunes de `desde` al domingo de `hasta`. */
@@ -65,79 +74,102 @@ export function semanasEnteras(desde: string, hasta: string): { desde: string; h
 
 export async function obtenerConsumoReal(filtros: { desde: string; hasta: string }): Promise<ConsumoReal> {
   const { desde, hasta, semanas } = semanasEnteras(filtros.desde, filtros.hasta);
-  const [abast, ajustes] = await Promise.all([abastecidoPorSemana(desde, hasta), ajustesFabricaPorSemana(desde, hasta)]);
+  const [movs, ajustes] = await Promise.all([abastecidoPorSemana(desde, hasta), ajustesFabricaPorSemana(desde, hasta)]);
 
-  const { items, sinRepartir } = repartirAjustes(
-    abast.map((a) => ({ semana: a.semana, producto3c: a.producto_3c, areaDep3c: a.area_dep_3c, abastecido: Number(a.abastecido) })),
+  // Neto por (semana, producto) sumando todas las áreas → entra a la corrección.
+  const netoSemana = new Map<string, { semana: string; producto3c: string; abastecido: number }>();
+  const porProducto = new Map<string, { salidas: number; devoluciones: number }>();
+  const porArea = new Map<string, { producto3c: string; areaDep3c: number; salidas: number; devoluciones: number }>();
+  for (const m of movs) {
+    const sal = Number(m.salidas);
+    const dev = Number(m.devoluciones);
+    const kS = `${m.semana}|${m.producto_3c}`;
+    const n = netoSemana.get(kS) ?? { semana: m.semana, producto3c: m.producto_3c, abastecido: 0 };
+    n.abastecido += sal - dev;
+    netoSemana.set(kS, n);
+    const p = porProducto.get(m.producto_3c) ?? { salidas: 0, devoluciones: 0 };
+    p.salidas += sal;
+    p.devoluciones += dev;
+    porProducto.set(m.producto_3c, p);
+    const kA = `${m.producto_3c}|${m.area_dep_3c}`;
+    const a = porArea.get(kA) ?? { producto3c: m.producto_3c, areaDep3c: m.area_dep_3c, salidas: 0, devoluciones: 0 };
+    a.salidas += sal;
+    a.devoluciones += dev;
+    porArea.set(kA, a);
+  }
+
+  const semanal = corregirPorConteo(
+    [...netoSemana.values()],
     ajustes.map((a) => ({ semana: a.semana, producto3c: a.producto_3c, positivo: Number(a.positivo), negativo: Number(a.negativo) })),
   );
-
-  // Suma del período por (producto, área).
-  const acum = new Map<string, { producto3c: string; areaDep3c: number; abastecido: number; devuelto: number; faltante: number; consumoReal: number }>();
-  for (const i of items) {
-    const k = `${i.producto3c}|${i.areaDep3c}`;
-    const a = acum.get(k) ?? { producto3c: i.producto3c, areaDep3c: i.areaDep3c, abastecido: 0, devuelto: 0, faltante: 0, consumoReal: 0 };
-    a.abastecido += i.abastecido;
-    a.devuelto += i.devuelto;
-    a.faltante += i.faltante;
-    a.consumoReal += i.consumoReal;
-    acum.set(k, a);
-  }
-  const sinRep = new Map<string, { positivo: number; negativo: number }>();
-  for (const s of sinRepartir) {
-    const a = sinRep.get(s.producto3c) ?? { positivo: 0, negativo: 0 };
-    a.positivo += s.positivo;
-    a.negativo += s.negativo;
-    sinRep.set(s.producto3c, a);
+  const corr = new Map<string, { abastecido: number; conteoMas: number; conteoSinExplicar: number; conteoMenos: number; consumoReal: number }>();
+  for (const w of semanal) {
+    const c = corr.get(w.producto3c) ?? { abastecido: 0, conteoMas: 0, conteoSinExplicar: 0, conteoMenos: 0, consumoReal: 0 };
+    c.abastecido += w.abastecido;
+    c.conteoMas += w.conteoMas;
+    c.conteoSinExplicar += w.conteoSinExplicar;
+    c.conteoMenos += w.conteoMenos;
+    c.consumoReal += w.consumoReal;
+    corr.set(w.producto3c, c);
   }
 
-  const codigos = [...new Set([...[...acum.values()].map((a) => a.producto3c), ...sinRep.keys()])];
+  const codigos = [...new Set([...corr.keys(), ...porProducto.keys()])];
   const [info, areas] = await Promise.all([infoProductos(codigos), nombresAreas()]);
   const prod = new Map(info.map((p) => [p.producto_3c, p]));
   const area = new Map(areas.map((a) => [a.dep_id_3c, a.nombre]));
+  const precioDe = (codigo: string): number | null => {
+    const v = prod.get(codigo)?.precio_vigente;
+    return v == null ? null : Number(v);
+  };
 
   let costoTotal = 0;
-  const salida: ConsumoRealItem[] = [...acum.values()].map((a) => {
-    const p = prod.get(a.producto3c);
-    const precio = p?.precio_vigente == null ? null : Number(p.precio_vigente);
-    const costo = precio === null ? null : r2(a.consumoReal * precio);
-    if (costo !== null) costoTotal += costo;
-    return {
-      producto_3c: a.producto3c,
-      producto_nombre: p?.nombre ?? null,
-      unidad_base: p?.unidad_base ?? null,
-      area_dep_3c: a.areaDep3c,
-      area_nombre: area.get(a.areaDep3c) ?? null,
-      abastecido: r3(a.abastecido),
-      devuelto: r3(a.devuelto),
-      consumo_real: r3(a.consumoReal),
-      faltante: r3(a.faltante),
-      promedio_semanal: r3(a.consumoReal / semanas),
-      precio_vigente: precio,
-      costo,
-    };
-  });
-  salida.sort((x, y) => (x.producto_nombre ?? '').localeCompare(y.producto_nombre ?? '') || y.consumo_real - x.consumo_real);
+  const por_producto: ConsumoRealProducto[] = codigos
+    .map((codigo) => {
+      const c = corr.get(codigo) ?? { abastecido: 0, conteoMas: 0, conteoSinExplicar: 0, conteoMenos: 0, consumoReal: 0 };
+      const mv = porProducto.get(codigo) ?? { salidas: 0, devoluciones: 0 };
+      const precio = precioDe(codigo);
+      const costo = precio === null ? null : r2(c.consumoReal * precio);
+      if (costo !== null) costoTotal += costo;
+      const p = prod.get(codigo);
+      return {
+        producto_3c: codigo,
+        producto_nombre: p?.nombre ?? null,
+        unidad_base: p?.unidad_base ?? null,
+        salidas: r3(mv.salidas),
+        devoluciones: r3(mv.devoluciones),
+        abastecido: r3(c.abastecido),
+        conteo_mas: r3(c.conteoMas),
+        conteo_sin_explicar: r3(c.conteoSinExplicar),
+        conteo_menos: r3(c.conteoMenos),
+        consumo_real: r3(c.consumoReal),
+        promedio_semanal: r3(c.consumoReal / semanas),
+        precio_vigente: precio,
+        costo,
+      };
+    })
+    .sort((x, y) => (x.producto_nombre ?? '').localeCompare(y.producto_nombre ?? ''));
 
-  return {
-    desde,
-    hasta,
-    semanas,
-    costo_total: r2(costoTotal),
-    items: salida,
-    sin_repartir: [...sinRep.entries()]
-      .map(([codigo, s]) => {
-        const p = prod.get(codigo);
-        return {
-          producto_3c: codigo,
-          producto_nombre: p?.nombre ?? null,
-          unidad_base: p?.unidad_base ?? null,
-          positivo: r3(s.positivo),
-          negativo: r3(s.negativo),
-        };
-      })
-      .sort((x, y) => (x.producto_nombre ?? '').localeCompare(y.producto_nombre ?? '')),
-  };
+  const por_area: ConsumoRealArea[] = [...porArea.values()]
+    .map((a) => {
+      const neto = Math.max(0, a.salidas - a.devoluciones);
+      const precio = precioDe(a.producto3c);
+      const p = prod.get(a.producto3c);
+      return {
+        producto_3c: a.producto3c,
+        producto_nombre: p?.nombre ?? null,
+        unidad_base: p?.unidad_base ?? null,
+        area_dep_3c: a.areaDep3c,
+        area_nombre: area.get(a.areaDep3c) ?? null,
+        salidas: r3(a.salidas),
+        devoluciones: r3(a.devoluciones),
+        neto: r3(neto),
+        promedio_semanal: r3(neto / semanas),
+        costo: precio === null ? null : r2(neto * precio),
+      };
+    })
+    .sort((x, y) => (x.producto_nombre ?? '').localeCompare(y.producto_nombre ?? '') || y.neto - x.neto);
+
+  return { desde, hasta, semanas, costo_total: r2(costoTotal), por_producto, por_area };
 }
 
 // ── ALERTAS ──────────────────────────────────────────────────────────────────

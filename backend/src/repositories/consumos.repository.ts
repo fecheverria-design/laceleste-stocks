@@ -28,35 +28,48 @@ export async function consumoPorArea(filtros: {
   hasta: string;
   producto3c?: string;
 }): Promise<FilaConsumo[]> {
+  // Salidas de FABRICA a un área, MENOS lo que el área le devuelve a FABRICA (Rint
+  // área→FABRICA, p. ej. 30 kg de jamón crudo el 01/12): lo devuelto no se consumió.
+  // "Área de consumo" = no lleva stock y no es balde (101/102).
   const conds = [
     sql`m.estado = 'CONFIRMADO'`,
-    sql`uo.dep_id_3c = 1`, // sale de FABRICA
-    sql`ud.lleva_stock = false`, // hacia un área (no depósito/acopio)
-    sql`ud.dep_id_3c NOT IN (101, 102)`, // ni baldes virtuales
+    sql`tm.codigo = 'RINT'`,
+    sql`((uo.dep_id_3c = 1 AND ud.lleva_stock = false AND ud.dep_id_3c NOT IN (101, 102))
+       OR (ud.dep_id_3c = 1 AND uo.lleva_stock = false AND uo.dep_id_3c NOT IN (101, 102)))`,
     sql`m.fecha BETWEEN ${filtros.desde} AND ${filtros.hasta}`,
   ];
   if (filtros.producto3c) conds.push(sql`d.producto_3c = ${filtros.producto3c}`);
 
   const res = await db.execute<FilaConsumo>(
-    sql`SELECT d.producto_3c, p.nombre AS producto_nombre, p.unidad_base,
-               ud.id AS area_id, ud.dep_id_3c AS area_dep_id_3c, ud.nombre AS area_nombre,
-               sum(d.cantidad_real)::text AS total, count(*)::int AS renglones,
+    sql`WITH x AS (
+          -- El área es el destino en una salida y el origen en una devolución.
+          SELECT d.producto_3c,
+                 CASE WHEN uo.dep_id_3c = 1 THEN ud.id ELSE uo.id END AS area_id,
+                 CASE WHEN uo.dep_id_3c = 1 THEN d.cantidad_real ELSE -d.cantidad_real END AS cantidad
+          FROM movimientos_detalle d
+          JOIN movimientos m       ON m.id = d.movimiento_id
+          JOIN tipos_movimiento tm ON tm.id = m.tipo_id
+          JOIN ubicaciones uo      ON uo.id = m.origen_id
+          JOIN ubicaciones ud      ON ud.id = m.destino_id
+          WHERE ${sql.join(conds, sql` AND `)}
+        )
+        SELECT x.producto_3c, p.nombre AS producto_nombre, p.unidad_base,
+               a.id AS area_id, a.dep_id_3c AS area_dep_id_3c, a.nombre AS area_nombre,
+               sum(x.cantidad)::text AS total, count(*)::int AS renglones,
                v.precio::text AS precio_vigente,
-               (sum(d.cantidad_real) * v.precio)::text AS costo
-        FROM movimientos_detalle d
-        JOIN movimientos m ON m.id = d.movimiento_id
-        JOIN ubicaciones uo ON uo.id = m.origen_id
-        JOIN ubicaciones ud ON ud.id = m.destino_id
-        JOIN productos p ON p.codigo_3c = d.producto_3c
+               (sum(x.cantidad) * v.precio)::text AS costo
+        FROM x
+        JOIN ubicaciones a ON a.id = x.area_id
+        JOIN productos p ON p.codigo_3c = x.producto_3c
         LEFT JOIN LATERAL (
           -- precio vigente del producto (misma prelación que el panel): ver precio-vigente.ts
           SELECT precio FROM precios
-          WHERE producto_3c = d.producto_3c AND vigente_desde <= current_date AND precio > 0
+          WHERE producto_3c = x.producto_3c AND vigente_desde <= current_date AND precio > 0
           ORDER BY ${ordenPrecio()} LIMIT 1
         ) v ON TRUE
-        WHERE ${sql.join(conds, sql` AND `)}
-        GROUP BY d.producto_3c, p.nombre, p.unidad_base, ud.id, ud.dep_id_3c, ud.nombre, v.precio
-        ORDER BY p.nombre, sum(d.cantidad_real) DESC`,
+        GROUP BY x.producto_3c, p.nombre, p.unidad_base, a.id, a.dep_id_3c, a.nombre, v.precio
+        HAVING sum(x.cantidad) > 0
+        ORDER BY p.nombre, sum(x.cantidad) DESC`,
   );
   return res.rows;
 }
@@ -73,19 +86,30 @@ const ALCANCE_ABASTECIDO = sql`m.estado = 'CONFIRMADO'
   AND ud.lleva_stock = false
   AND ud.dep_id_3c NOT IN (101, 102)`;
 
-export type FilaAbastecidoSemana = { semana: string; producto_3c: string; area_dep_3c: number; abastecido: string };
+export type FilaAbastecidoSemana = {
+  semana: string;
+  producto_3c: string;
+  area_dep_3c: number;
+  salidas: string; // FABRICA → área
+  devoluciones: string; // área → FABRICA
+};
 
-/** Abastecido por (semana lun→dom, producto, área) con fecha en [desde, hasta]. */
+/** Salidas y devoluciones por (semana lun→dom, producto, área) con fecha en [desde, hasta]. */
 export async function abastecidoPorSemana(desde: string, hasta: string): Promise<FilaAbastecidoSemana[]> {
   const res = await db.execute<FilaAbastecidoSemana>(
     sql`SELECT date_trunc('week', m.fecha)::date::text AS semana, d.producto_3c,
-               ud.dep_id_3c AS area_dep_3c, sum(d.cantidad_real)::text AS abastecido
+               CASE WHEN uo.dep_id_3c = 1 THEN ud.dep_id_3c ELSE uo.dep_id_3c END AS area_dep_3c,
+               coalesce(sum(d.cantidad_real) FILTER (WHERE uo.dep_id_3c = 1), 0)::text AS salidas,
+               coalesce(sum(d.cantidad_real) FILTER (WHERE ud.dep_id_3c = 1), 0)::text AS devoluciones
         FROM movimientos_detalle d
         JOIN movimientos m       ON m.id = d.movimiento_id
         JOIN tipos_movimiento tm ON tm.id = m.tipo_id
         JOIN ubicaciones uo      ON uo.id = m.origen_id
         JOIN ubicaciones ud      ON ud.id = m.destino_id
-        WHERE ${ALCANCE_ABASTECIDO} AND m.fecha BETWEEN ${desde} AND ${hasta}
+        WHERE m.estado = 'CONFIRMADO' AND tm.codigo = 'RINT'
+          AND ((uo.dep_id_3c = 1 AND ud.lleva_stock = false AND ud.dep_id_3c NOT IN (101, 102))
+            OR (ud.dep_id_3c = 1 AND uo.lleva_stock = false AND uo.dep_id_3c NOT IN (101, 102)))
+          AND m.fecha BETWEEN ${desde} AND ${hasta}
         GROUP BY 1, 2, 3`,
   );
   return res.rows;
@@ -98,9 +122,10 @@ export type FilaAjusteSemana = { semana: string; producto_3c: string; positivo: 
  * la de `fecha − 1 día`: el conteo del domingo a veces se carga el lunes (ver
  * domain/consumo-real.ts). Por eso se piden las fechas corridas un día: (desde, hasta + 1].
  *
- * Solo tipo AJUSTE (el de 3c, y el del conteo físico de la app). NO los INVENTARIO de la
- * foto horaria de 3c: esos absorben cualquier desfasaje entre la app y 3c, todos los días,
- * y después de un reemplazo de período quedan compensados por un recuento grande.
+ * Solo el CONTEO DEL DOMINGO del depósito (J, 17/12): tipo AJUSTE con fecha domingo, o lunes
+ * cuando se cargó un día tarde. Los ajustes sueltos de mitad de semana no cuentan. Tampoco
+ * los INVENTARIO de la foto horaria de 3c: absorben cualquier desfasaje entre la app y 3c,
+ * todos los días, y después de un reemplazo de período quedan compensados por un recuento.
  */
 export async function ajustesFabricaPorSemana(desde: string, hasta: string): Promise<FilaAjusteSemana[]> {
   const res = await db.execute<FilaAjusteSemana>(
@@ -115,6 +140,7 @@ export async function ajustesFabricaPorSemana(desde: string, hasta: string): Pro
         WHERE m.estado = 'CONFIRMADO'
           AND tm.codigo = 'AJUSTE'
           AND ((uo.dep_id_3c = 101 AND ud.dep_id_3c = 1) OR (uo.dep_id_3c = 1 AND ud.dep_id_3c = 101))
+          AND extract(isodow FROM m.fecha) IN (7, 1)
           AND m.fecha > ${desde}::date AND m.fecha <= ${hasta}::date + 1
         GROUP BY 1, 2`,
   );
